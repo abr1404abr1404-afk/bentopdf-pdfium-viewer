@@ -1,10 +1,11 @@
+import { readFileSync } from 'node:fs';
 import { buildPdf } from '../../helpers/pdf-builder.mjs';
 
 const PAGE_WIDTH = 612;
 const PAGE_HEIGHT = 792;
-const FONT_SIZE = 18;
-const START_X = 100;
+const FONT_SIZE = 24;
 const BASELINE_Y = 700;
+const embeddedFont = readFileSync(new URL('../assets/NotoNaskhArabic-Regular.ttf', import.meta.url));
 
 function utf16Hex(text) {
   let hex = '';
@@ -12,11 +13,11 @@ function utf16Hex(text) {
     const cp = scalar.codePointAt(0);
     if (cp <= 0xffff) {
       hex += cp.toString(16).padStart(4, '0');
-      continue;
+    } else {
+      const value = cp - 0x10000;
+      hex += (0xd800 + (value >> 10)).toString(16).padStart(4, '0');
+      hex += (0xdc00 + (value & 0x3ff)).toString(16).padStart(4, '0');
     }
-    const value = cp - 0x10000;
-    hex += (0xd800 + (value >> 10)).toString(16).padStart(4, '0');
-    hex += (0xdc00 + (value & 0x3ff)).toString(16).padStart(4, '0');
   }
   return hex.toUpperCase();
 }
@@ -28,21 +29,34 @@ function codeHex(code) {
   return code.toString(16).padStart(4, '0').toUpperCase();
 }
 
-function makeCase({ id, description, glyphs, expectedText, chunks = [glyphs.map((_, i) => i)] }) {
+function makeCase({ id, description, glyphs, expectedText, visual = true, chunks = [{ indices: glyphs.map((_, i) => i), x: 100 }] }) {
   if (typeof expectedText !== 'string') {
     throw new TypeError(`${id}: expectedText must state the expected PDFium model text explicitly`);
   }
-  const ids = new Set();
+
+  const codes = new Set();
+  const usedGlyphs = new Set();
+  for (const { code, gid, width } of glyphs) {
+    if (!Number.isInteger(gid) || gid < 0 || gid > 0xffff) {
+      throw new RangeError(`${id}: glyph gid must be an integer in [0, 65535]`);
+    }
+    if (!Number.isInteger(width) || width <= 0 || width > 2000) {
+      throw new RangeError(`${id}: glyph width must be a positive font-unit integer`);
+    }
+    if (codes.has(code)) throw new Error(`${id}: duplicate CID ${code}`);
+    codes.add(code);
+  }
   for (const chunk of chunks) {
-    for (const index of chunk) {
+    if (!Number.isFinite(chunk.x)) throw new TypeError(`${id}: every text chunk needs a finite x coordinate`);
+    for (const index of chunk.indices) {
       if (!Number.isInteger(index) || index < 0 || index >= glyphs.length) {
         throw new RangeError(`${id}: chunk references unknown glyph index ${index}`);
       }
-      if (ids.has(index)) throw new Error(`${id}: glyph index ${index} occurs in more than one chunk`);
-      ids.add(index);
+      if (usedGlyphs.has(index)) throw new Error(`${id}: glyph index ${index} occurs in more than one chunk`);
+      usedGlyphs.add(index);
     }
   }
-  if (ids.size !== glyphs.length) throw new Error(`${id}: every glyph must occur in a text chunk`);
+  if (usedGlyphs.size !== glyphs.length) throw new Error(`${id}: every glyph must occur in a text chunk`);
 
   const cmapEntries = glyphs
     .map(({ code, text }) => `<${codeHex(code)}> <${utf16Hex(text)}>`)
@@ -67,13 +81,17 @@ function makeCase({ id, description, glyphs, expectedText, chunks = [glyphs.map(
   ].join('\n');
   const cmapBytes = new TextEncoder().encode(cmap);
 
-  // Each chunk is drawn in a separate text object. This lets tests model a
-  // ligature and its neighbors in one object, or split them at object bounds.
+  const maxCode = Math.max(...glyphs.map(({ code }) => code));
+  const cidToGid = new Uint8Array((maxCode + 1) * 2);
+  for (const { code, gid } of glyphs) {
+    cidToGid[code * 2] = (gid >> 8) & 0xff;
+    cidToGid[code * 2 + 1] = gid & 0xff;
+  }
+  const widths = glyphs.map(({ width }) => width).join(' ');
   const content = chunks
-    .map((chunk, chunkIndex) => {
-      const codes = chunk.map((index) => codeHex(glyphs[index].code)).join('');
-      const x = START_X + chunkIndex * 120;
-      return `BT /F0 ${FONT_SIZE} Tf 1 0 0 1 ${x} ${BASELINE_Y} Tm <${codes}> Tj ET\n`;
+    .map(({ indices, x }) => {
+      const textCodes = indices.map((index) => codeHex(glyphs[index].code)).join('');
+      return `BT /F0 ${FONT_SIZE} Tf 1 0 0 1 ${x} ${BASELINE_Y} Tm <${textCodes}> Tj ET\n`;
     })
     .join('');
   const contentBytes = new TextEncoder().encode(content);
@@ -96,96 +114,103 @@ function makeCase({ id, description, glyphs, expectedText, chunks = [glyphs.map(
       body:
         '<< /Type /Font /Subtype /CIDFontType2 /BaseFont /SyntheticLamAlef ' +
         '/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> ' +
-        '/FontDescriptor 8 0 R /CIDToGIDMap /Identity /DW 600 >>',
+        `/FontDescriptor 8 0 R /CIDToGIDMap 10 0 R /DW 1000 /W [1 [${widths}]] >>`,
     },
     { body: `<< /Length ${cmapBytes.length} >>`, stream: cmapBytes },
     {
       body:
         '<< /Type /FontDescriptor /FontName /SyntheticLamAlef /Flags 32 ' +
-        '/FontBBox [-500 -300 1500 1000] /ItalicAngle 0 /Ascent 800 ' +
-        '/Descent -200 /CapHeight 700 /StemV 80 >>',
+        '/FontBBox [-500 -300 1500 1000] /ItalicAngle 0 /Ascent 1000 ' +
+        `/Descent -400 /CapHeight 700 /StemV 80 /FontFile2 9 0 R >>`,
     },
+    { body: `<< /Length ${embeddedFont.length} /Length1 ${embeddedFont.length} >>`, stream: embeddedFont },
+    { body: `<< /Length ${cidToGid.length} >>`, stream: cidToGid },
   ]);
 
   return Object.freeze({
     id,
     description,
     pdf,
-    // Text in the content stream's glyph order is not necessarily the model's
-    // logical reading order for RTL. Keep the two expectations explicit.
+    // Stream order and RTL model reading order are intentionally separate.
     sourceText: glyphs.map(({ text }) => text).join(''),
     expectedText,
-    glyphs: glyphs.map(({ code, text }) => Object.freeze({ code, text })),
-    chunks: chunks.map((chunk) => Object.freeze([...chunk])),
+    visual,
+    glyphs: glyphs.map(({ code, text, gid, width }) => Object.freeze({ code, text, gid, width })),
+    chunks: chunks.map(({ indices, x }) => Object.freeze({ indices: Object.freeze([...indices]), x })),
   });
 }
 
 const cases = [
   makeCase({
     id: 'lam-alef-word-start-ligature',
-    description: 'Lam-alef represented by one synthetic glyph at a word start.',
+    description: 'Isolated lam-alef presentation glyph with a neighboring Arabic letter.',
     expectedText: '\u0633\u0644\u0627',
     glyphs: [
-      { code: 1, text: '\u0644\u0627' },
-      { code: 2, text: '\u0633' },
+      { code: 1, text: '\u0644\u0627', gid: 734, width: 518 },
+      { code: 2, text: '\u0633', gid: 247, width: 1013 },
     ],
   }),
   makeCase({
     id: 'lam-alef-medial-ligature',
-    description: 'Lam-alef ligature between neighboring Arabic letters.',
+    description: 'A final lam-alef ligature between neighboring Arabic glyphs.',
     expectedText: '\u0645\u0644\u0627\u0645',
     glyphs: [
-      { code: 1, text: '\u0645' },
-      { code: 2, text: '\u0644\u0627' },
-      { code: 3, text: '\u0645' },
+      { code: 1, text: '\u0645', gid: 482, width: 489 },
+      { code: 2, text: '\u0644\u0627', gid: 735, width: 610 },
+      { code: 3, text: '\u0645', gid: 482, width: 489 },
     ],
   }),
   makeCase({
     id: 'lam-alef-word-end-ligature',
-    description: 'Lam-alef represented by one synthetic glyph at a word end.',
+    description: 'Lam-alef ligature with a connected seen form beside it.',
     expectedText: '\u0644\u0627\u0633',
     glyphs: [
-      { code: 1, text: '\u0633' },
-      { code: 2, text: '\u0644\u0627' },
+      { code: 1, text: '\u0633', gid: 250, width: 658 },
+      { code: 2, text: '\u0644\u0627', gid: 735, width: 610 },
     ],
   }),
   makeCase({
     id: 'lam-alef-with-neighboring-letters',
-    description: 'Lam and alef represented as separate glyphs among neighbors.',
+    description: 'Separate lam and alef glyphs with Arabic neighbors.',
     expectedText: '\u0645\u0627\u0644\u0645',
     glyphs: [
-      { code: 1, text: '\u0645' },
-      { code: 2, text: '\u0644' },
-      { code: 3, text: '\u0627' },
-      { code: 4, text: '\u0645' },
+      { code: 1, text: '\u0645', gid: 482, width: 489 },
+      { code: 2, text: '\u0644', gid: 446, width: 591 },
+      { code: 3, text: '\u0627', gid: 4, width: 253 },
+      { code: 4, text: '\u0645', gid: 482, width: 489 },
     ],
   }),
   makeCase({
     id: 'lam-alef-in-mixed-rtl-ltr-run',
-    description: 'Arabic lam-alef alongside Latin letters and digits in one text run.',
+    description: 'Arabic ligature with an Arabic numeral in the embedded-font glyph set.',
     expectedText: '2\u0644\u0627A',
+    visual: false,
     glyphs: [
-      { code: 1, text: 'A' },
-      { code: 2, text: '\u0644\u0627' },
-      { code: 3, text: '2' },
+      { code: 1, text: 'A', gid: 0, width: 600 },
+      { code: 2, text: '\u0644\u0627', gid: 734, width: 518 },
+      { code: 3, text: '2', gid: 1230, width: 572 },
     ],
   }),
   makeCase({
     id: 'lam-alef-across-text-object-boundary',
-    description: 'Arabic neighbors and a lam-alef ligature in separate PDF text objects.',
+    description: 'Connected Arabic glyphs placed in adjacent PDF text objects.',
     expectedText: '\u0645\u0644\u0627\u0645',
     glyphs: [
-      { code: 1, text: '\u0645' },
-      { code: 2, text: '\u0644\u0627' },
-      { code: 3, text: '\u0645' },
+      { code: 1, text: '\u0645', gid: 482, width: 489 },
+      { code: 2, text: '\u0644\u0627', gid: 735, width: 610 },
+      { code: 3, text: '\u0645', gid: 482, width: 489 },
     ],
-    chunks: [[0], [1], [2]],
+    chunks: [
+      { indices: [0], x: 100 },
+      { indices: [1], x: 111.736 },
+      { indices: [2], x: 126.376 },
+    ],
   }),
 ];
 
 const casesById = new Map(cases.map((testCase) => [testCase.id, testCase]));
 
-/** Return the immutable metadata for every synthetic lam-alef PDF case. */
+/** Return metadata and PDF bytes for every synthetic lam-alef case. */
 export function lamAlefCases() {
   return cases;
 }
