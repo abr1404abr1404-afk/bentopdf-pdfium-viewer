@@ -1293,7 +1293,9 @@ static char* commitParagraphImpl(Session* s, FPDF_PAGE page, int para_id,
     inheritOriginalFonts(*src, updated);
     applyFormat(updated, fmt);
 
-    if (commitParagraphSurgical(*s, page, *p, updated.runs, updated)) {
+    std::string surgicalReason;
+    if (commitParagraphSurgical(*s, page, *p, updated.runs, updated,
+                                &surgicalReason)) {
 
         std::map<int, std::set<FPDF_PAGEOBJECT>> oldOwners;
         for (const Paragraph& q : it->second.paras) {
@@ -1337,7 +1339,17 @@ static char* commitParagraphImpl(Session* s, FPDF_PAGE page, int para_id,
 
     if (!layoutParagraph(*s, page, updated,  true)) return nullptr;
     *p = updated;
-    return dupString(paragraphToJson(*p));
+    std::string j = paragraphToJson(*p);
+    if (!j.empty() && j.front() == '{') {
+        std::string annotated = "{\"surgical\":false,\"surgicalReason\":\"";
+        jsonEscapeInto(annotated, surgicalReason.empty()
+                                     ? std::string("unknown")
+                                     : surgicalReason);
+        annotated += "\",";
+        annotated += j.substr(1);
+        j = std::move(annotated);
+    }
+    return dupString(j);
 }
 
 char* ec_commit_paragraph(EC_SESSION session, FPDF_PAGE page, int para_id,
@@ -2631,4 +2643,3 @@ int ec_delete_paragraph(EC_SESSION session, FPDF_PAGE page, int para_id) {
 }
 
 }
-

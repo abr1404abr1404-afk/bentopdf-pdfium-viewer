@@ -7,6 +7,7 @@ namespace {
 
 #define EC_SBAIL(why)                                                     \
     do {                                                                  \
+        if (failureReason) *failureReason = (why);                        \
         if (getenv("EC_SURGICAL_DEBUG"))                                  \
             fprintf(stderr, "[surgical] bail: %s\n", why);                \
         return false;                                                     \
@@ -270,7 +271,9 @@ bool movableFromEnd(const std::vector<SText>& pool, const SLine& ln,
 
 bool commitParagraphSurgical(Session& s, FPDF_PAGE page, Paragraph& p,
                              const std::vector<ParaRun>& newRuns,
-                             const Paragraph& formatted) {
+                             const Paragraph& formatted,
+                             std::string* failureReason) {
+    if (failureReason) failureReason->clear();
     if (!s.surgicalEnabled || getenv("EC_NO_SURGICAL")) EC_SBAIL("kill switch");
 
     if (!p.editable || p.vertical || p.rotation != 0) EC_SBAIL("editable/vertical/rotation");
@@ -537,9 +540,12 @@ bool commitParagraphSurgical(Session& s, FPDF_PAGE page, Paragraph& p,
         pool.push_back(std::move(t));
     }
     if (!ok || pool.empty()) {
+        if (failureReason)
+            *failureReason = ok ? "object collection: empty"
+                                : std::string("object collection: ") + why;
         if (getenv("EC_SURGICAL_DEBUG"))
             fprintf(stderr, "[surgical] collect sub-reason: %s\n", why);
-        EC_SBAIL("object collection");
+        return false;
     }
 
     std::vector<SLine> lines;
@@ -1159,4 +1165,3 @@ bool commitParagraphSurgical(Session& s, FPDF_PAGE page, Paragraph& p,
 }
 
 }
-

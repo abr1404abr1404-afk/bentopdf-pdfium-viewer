@@ -370,7 +370,8 @@ std::string paragraphToJson(const Paragraph& p);
 
 bool commitParagraphSurgical(Session& s, FPDF_PAGE page, Paragraph& p,
                              const std::vector<ParaRun>& newRuns,
-                             const Paragraph& formatted);
+                             const Paragraph& formatted,
+                             std::string* failureReason = nullptr);
 
 int reencodePageFonts(Session& s, FPDF_PAGE page,
                       std::map<FPDF_PAGEOBJECT, FPDF_PAGEOBJECT>* remap = nullptr);
@@ -487,4 +488,3 @@ bool layoutParagraph(Session& s, FPDF_PAGE page, Paragraph& p,
 }
 
 #endif
-

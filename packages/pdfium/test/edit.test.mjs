@@ -70,6 +70,18 @@ describe('text changes', () => {
     assert.equal(paragraphText(after[1]), B_TEXT);
   });
 
+  test('reports the surgical rejection reason for a no-op commit', () => {
+    const before = build(twoParagraphPdf())[0];
+    const result = engine.commitParagraph(
+      before.id,
+      runsFrom(before, paragraphText(before)),
+      before.format,
+    );
+    assert.equal(result.surgical, false);
+    assert.equal(result.surgicalReason, 'no text change');
+    assert.equal(paragraphText(engine.buildModel()[0]), A_TEXT);
+  });
+
   test('preserves every other paragraph when one grows onto a new line', () => {
     const after = editText(
       stackedParagraphPdf(),
