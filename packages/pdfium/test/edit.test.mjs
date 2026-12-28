@@ -88,6 +88,7 @@ describe('text changes', () => {
     const before = build(rtlSyntheticPdf())[0];
     const originalText = paragraphText(before);
     assert.match(originalText, /[\u0590-\u08ff]/u);
+    assert.equal(originalText.includes('\uFFFC'), false);
 
     const result = engine.commitParagraph(
       before.id,
@@ -98,7 +99,9 @@ describe('text changes', () => {
     assert.equal(result.surgical, false);
     assert.equal(result.commitApplied, false);
     assert.equal(result.surgicalReason, 'rtl insert mid-word');
-    assert.equal(paragraphText(engine.buildModel()[0]), originalText);
+    const afterText = paragraphText(engine.buildModel()[0]);
+    assert.equal(afterText.includes('\uFFFC'), false);
+    assert.equal(afterText, originalText);
   });
 
   test('preserves every other paragraph when one grows onto a new line', () => {
