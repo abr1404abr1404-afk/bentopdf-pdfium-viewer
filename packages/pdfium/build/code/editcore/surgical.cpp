@@ -272,8 +272,10 @@ bool movableFromEnd(const std::vector<SText>& pool, const SLine& ln,
 bool commitParagraphSurgical(Session& s, FPDF_PAGE page, Paragraph& p,
                              const std::vector<ParaRun>& newRuns,
                              const Paragraph& formatted,
-                             std::string* failureReason) {
+                             std::string* failureReason,
+                             bool* mutationStarted) {
     if (failureReason) failureReason->clear();
+    if (mutationStarted) *mutationStarted = false;
     if (!s.surgicalEnabled || getenv("EC_NO_SURGICAL")) EC_SBAIL("kill switch");
 
     if (!p.editable || p.vertical || p.rotation != 0) EC_SBAIL("editable/vertical/rotation");
@@ -1003,11 +1005,13 @@ bool commitParagraphSurgical(Session& s, FPDF_PAGE page, Paragraph& p,
         }
         if (next.empty()) {
 
+            if (mutationStarted) *mutationStarted = true;
             historyRemoveObject(s, page, nullptr, tt.obj);
             tt.obj = nullptr;
             tt.text.clear();
             tt.g.clear();
         } else {
+            if (mutationStarted) *mutationStarted = true;
             if (!applyCodes(s, tt, next)) EC_SBAIL("SetCharcodes failed");
             std::u16string nt = tt.text.substr(0, aLo) + inserted;
             if (singleObj) nt += tt.text.substr(std::min(aHi, tt.text.size()));

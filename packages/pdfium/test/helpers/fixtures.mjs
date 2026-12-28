@@ -202,3 +202,48 @@ export function privateUseFontPdf() {
     { body: `<< /Length ${cmapBytes.length} >>`, stream: cmapBytes },
   ]);
 }
+
+export function rtlSyntheticPdf() {
+  const chars = ['\u0633', '\u0644', '\u0627', '\u0645'];
+  const entries = chars
+    .map((ch, i) => `<${(i + 1).toString(16).padStart(4, '0')}> <${ch.charCodeAt(0).toString(16).padStart(4, '0')}>`)
+    .join('\n');
+  const cmap =
+    '/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n' +
+    '/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n' +
+    '1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n' +
+    `${chars.length} beginbfchar\n${entries}\nendbfchar\n` +
+    'endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend';
+  const cmapBytes = new TextEncoder().encode(cmap);
+  const content = new TextEncoder().encode(
+    'BT /F0 16 Tf 1 0 0 1 100 700 Tm <0001000200030004> Tj ET\n',
+  );
+  return buildPdf([
+    { body: '<< /Type /Catalog /Pages 2 0 R >>' },
+    { body: '<< /Type /Pages /Kids [3 0 R] /Count 1 >>' },
+    {
+      body:
+        '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] ' +
+        '/Resources << /Font << /F0 5 0 R >> >> /Contents 4 0 R >>',
+    },
+    { body: `<< /Length ${content.length} >>`, stream: content },
+    {
+      body:
+        '<< /Type /Font /Subtype /Type0 /BaseFont /Arial /Encoding /Identity-H ' +
+        '/DescendantFonts [6 0 R] /ToUnicode 7 0 R >>',
+    },
+    {
+      body:
+        '<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Arial ' +
+        '/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> ' +
+        '/FontDescriptor 8 0 R /CIDToGIDMap /Identity /DW 500 >>',
+    },
+    { body: `<< /Length ${cmapBytes.length} >>`, stream: cmapBytes },
+    {
+      body:
+        '<< /Type /FontDescriptor /FontName /Arial /Flags 32 ' +
+        '/FontBBox [-1000 -300 2000 1000] /ItalicAngle 0 /Ascent 800 ' +
+        '/Descent -200 /CapHeight 700 /StemV 80 >>',
+    },
+  ]);
+}

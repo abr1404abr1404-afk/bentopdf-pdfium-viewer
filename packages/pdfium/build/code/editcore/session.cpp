@@ -1245,6 +1245,7 @@ static char* commitParagraphImpl(Session* s, FPDF_PAGE page, int para_id,
     Paragraph updated = *p;
     updated.runs = runsFromInput(runs, run_count, &src->runs);
 
+    bool preSurgicalPageMutation = p->sharesObjects;
     {
         std::set<FPDF_PAGEOBJECT> kept;
         for (const auto& nr : updated.runs)
@@ -1252,6 +1253,7 @@ static char* commitParagraphImpl(Session* s, FPDF_PAGE page, int para_id,
         for (const auto& orun : src->runs) {
             if (!orun.atomicObject || kept.count(orun.atomicObject)) continue;
 
+            preSurgicalPageMutation = true;
             historyRemoveObject(*s, page, orun.atomicContainer,
                                 orun.atomicObject);
             updated.objects.erase(
@@ -1293,9 +1295,20 @@ static char* commitParagraphImpl(Session* s, FPDF_PAGE page, int para_id,
     inheritOriginalFonts(*src, updated);
     applyFormat(updated, fmt);
 
+    auto runsContainRtl = [](const std::vector<ParaRun>& rs) {
+        for (const ParaRun& r : rs)
+            for (char16_t c : r.text)
+                if (scriptClassOf(static_cast<uint32_t>(c)) == 1 ||
+                    scriptClassOf(static_cast<uint32_t>(c)) == 2)
+                    return true;
+        return false;
+    };
+    const bool hasRtlText = runsContainRtl(src->runs) ||
+                            runsContainRtl(updated.runs);
     std::string surgicalReason;
+    bool surgicalMutationStarted = false;
     if (commitParagraphSurgical(*s, page, *p, updated.runs, updated,
-                                &surgicalReason)) {
+                                &surgicalReason, &surgicalMutationStarted)) {
 
         std::map<int, std::set<FPDF_PAGEOBJECT>> oldOwners;
         for (const Paragraph& q : it->second.paras) {
@@ -1331,7 +1344,22 @@ static char* commitParagraphImpl(Session* s, FPDF_PAGE page, int para_id,
 
         std::string j = paragraphToJson(*now);
         if (!j.empty() && j.front() == '{')
-            j = "{\"surgical\":true," + j.substr(1);
+            j = "{\"surgical\":true,\"commitApplied\":true," + j.substr(1);
+        return dupString(j);
+    }
+
+    if (hasRtlText && !preSurgicalPageMutation && !surgicalMutationStarted) {
+        std::string j = paragraphToJson(*p);
+        if (!j.empty() && j.front() == '{') {
+            std::string annotated =
+                "{\"surgical\":false,\"commitApplied\":false,\"surgicalReason\":\"";
+            jsonEscapeInto(annotated, surgicalReason.empty()
+                                         ? std::string("unknown")
+                                         : surgicalReason);
+            annotated += "\",";
+            annotated += j.substr(1);
+            j = std::move(annotated);
+        }
         return dupString(j);
     }
 
@@ -1341,7 +1369,8 @@ static char* commitParagraphImpl(Session* s, FPDF_PAGE page, int para_id,
     *p = updated;
     std::string j = paragraphToJson(*p);
     if (!j.empty() && j.front() == '{') {
-        std::string annotated = "{\"surgical\":false,\"surgicalReason\":\"";
+        std::string annotated =
+            "{\"surgical\":false,\"commitApplied\":true,\"surgicalReason\":\"";
         jsonEscapeInto(annotated, surgicalReason.empty()
                                      ? std::string("unknown")
                                      : surgicalReason);

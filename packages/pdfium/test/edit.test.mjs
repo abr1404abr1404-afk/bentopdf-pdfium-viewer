@@ -16,6 +16,7 @@ import {
   headingAndBodyPdf,
   oneUnmappedGlyphPdf,
   strayMarkerPdf,
+  rtlSyntheticPdf,
   A_TEXT,
   B_TEXT,
   C_TEXT,
@@ -78,8 +79,26 @@ describe('text changes', () => {
       before.format,
     );
     assert.equal(result.surgical, false);
+    assert.equal(result.commitApplied, true);
     assert.equal(result.surgicalReason, 'no text change');
     assert.equal(paragraphText(engine.buildModel()[0]), A_TEXT);
+  });
+
+  test('keeps original RTL text unchanged when a pre-mutation surgical guard rejects', () => {
+    const before = build(rtlSyntheticPdf())[0];
+    const originalText = paragraphText(before);
+    assert.match(originalText, /[\u0590-\u08ff]/u);
+
+    const result = engine.commitParagraph(
+      before.id,
+      runsFrom(before, `${originalText.slice(0, 1)}\u0628${originalText.slice(1)}`),
+      before.format,
+    );
+
+    assert.equal(result.surgical, false);
+    assert.equal(result.commitApplied, false);
+    assert.equal(result.surgicalReason, 'rtl insert mid-word');
+    assert.equal(paragraphText(engine.buildModel()[0]), originalText);
   });
 
   test('preserves every other paragraph when one grows onto a new line', () => {
