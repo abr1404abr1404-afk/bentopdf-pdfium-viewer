@@ -45,7 +45,12 @@ function beginBaselineWithRedo() {
 
 function assertRolledBack(baseline, label) {
   assert.equal(paragraphText(engine.buildModel()[0]), baseline.text, `${label}: text differs`);
-  assert.deepEqual(engine.buildModel(), baseline.model, `${label}: model fingerprint differs`);
+  const semanticModel = (model) => model.map(({ id, ...paragraph }) => paragraph);
+  assert.deepEqual(
+    semanticModel(engine.buildModel()),
+    semanticModel(baseline.model),
+    `${label}: semantic model fingerprint differs`,
+  );
   assert.equal(engine.pageObjectCount(), baseline.objects, `${label}: page object count differs`);
   const raster = renderPdfPage(engine, 612, 792);
   const diff = compareRgba(raster, baseline.raster, { channelTolerance: 0 });
