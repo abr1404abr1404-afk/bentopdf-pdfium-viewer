@@ -59,6 +59,10 @@ fi
 ###############################################################################
 gen_exports() {
   local WS=$ROOT/packages/pdfium/build/wasm
+  local -a CLANG_FLAGS=()
+  if [[ "${EC_ENABLE_TEST_HOOKS:-0}" == "1" ]]; then
+    CLANG_FLAGS+=(-DEC_ENABLE_TEST_HOOKS)
+  fi
   rm -rf "$WS" && mkdir -p "$WS"
 
   ( cd "$SRC" &&
@@ -68,7 +72,7 @@ gen_exports() {
   echo '#include "../build/code/cpp/ext_api.h"' >> "$WS/all.h"
   echo '#include "editcore.h"' >> "$WS/all.h"
 
-  clang -std=c11 -I"$SRC" -I"$ROOT/build/code/cpp" -I"$SRC/public" -I"$PDFIUM/build/code/editcore" \
+  clang "${CLANG_FLAGS[@]}" -std=c11 -I"$SRC" -I"$ROOT/build/code/cpp" -I"$SRC/public" -I"$PDFIUM/build/code/editcore" \
         -fsyntax-only -Xclang -ast-dump=json "$WS/all.h" > "$WS/ast.json"
 
   node "$PDFIUM/build/generate-functions.mjs"       "$WS/ast.json" "$WS"

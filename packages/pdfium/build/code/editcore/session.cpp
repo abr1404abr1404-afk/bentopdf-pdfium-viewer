@@ -1715,9 +1715,11 @@ char* ec_test_bidi(const char* utf8, int baseDir) {
     return dupString(j);
 }
 
+#ifdef EC_ENABLE_TEST_HOOKS
 void ec_test_set_failpoint(const char* name) {
     setTestFailpoint(name);
 }
+#endif
 
 char* ec_test_pagetext(EC_SESSION session, FPDF_PAGE page) {
     Session* s = asSession(session);

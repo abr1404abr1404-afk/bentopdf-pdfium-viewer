@@ -1,4 +1,9 @@
-em++ $(ls ./code/cpp/*.cpp) $(ls ./code/editcore/*.cpp) \
+EXTRA_CXXFLAGS=()
+if [[ "${EC_ENABLE_TEST_HOOKS:-0}" == "1" ]]; then
+  EXTRA_CXXFLAGS+=(-DEC_ENABLE_TEST_HOOKS)
+fi
+
+em++ "${EXTRA_CXXFLAGS[@]}" $(ls ./code/cpp/*.cpp) $(ls ./code/editcore/*.cpp) \
   /workspace/packages/pdfium/pdfium-src/out/wasm/obj/libembedpdf.a \
   -v \
   -sEXPORT_ES6=1 \

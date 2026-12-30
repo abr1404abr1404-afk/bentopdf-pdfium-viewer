@@ -66,14 +66,15 @@ jobs:
           restore-keys: |
             pdfium-out-
 
-      - name: Build pdfium.wasm
+      - name: Build test-only pdfium.wasm
         working-directory: packages/pdfium
         run: |
-          docker compose run --rm pdfium-build
+          docker compose run --rm -e EC_ENABLE_TEST_HOOKS=1 pdfium-build
 
-      - name: Verify EditCore exports
+      - name: Verify test-only EditCore exports
         run: |
           test -s packages/pdfium/src/vendor/pdfium.wasm
+          grep -q ec_test_set_failpoint packages/pdfium/src/vendor/functions.ts
           grep -c ec_ packages/pdfium/src/vendor/functions.ts
 
       - uses: actions/setup-node@v4
@@ -83,6 +84,18 @@ jobs:
       - name: Run EditCore engine tests
         working-directory: packages/pdfium
         run: node --test test/*.test.mjs
+
+      - name: Build production pdfium.wasm without test hooks
+        working-directory: packages/pdfium
+        run: docker compose run --rm pdfium-build
+
+      - name: Verify production build excludes test hooks
+        run: |
+          test -s packages/pdfium/src/vendor/pdfium.wasm
+          if grep -q ec_test_set_failpoint packages/pdfium/src/vendor/functions.ts; then
+            echo "::error::test-only failpoint setter leaked into production exports"
+            exit 1
+          fi
 
       - name: Publish the built engine
         run: |
@@ -154,4 +167,3 @@ jobs:
           path: packages/pdfium/src/vendor/
           if-no-files-found: error
           retention-days: 14
-
