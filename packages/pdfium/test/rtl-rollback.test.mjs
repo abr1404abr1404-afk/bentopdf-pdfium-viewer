@@ -85,6 +85,8 @@ for (const { fixture, edge } of deletionCases) {
   ]) {
     test(`rolls back ${fixture.id} at ${failpoint}`, () => {
       const baseline = beginBaselineWithRedo(fixture, edge);
+      assert.equal(engine.saveForSession().saved, true, `${fixture.id}/${failpoint}: clean document must save`);
+      assert.equal(engine.saveDirect().saved, true, `${fixture.id}/${failpoint}: clean legacy save must work`);
       const para = engine.buildModel()[0];
       const editedText = edge === 'first' ? baseline.text.slice(1) : baseline.text.slice(0, -1);
       engine.setFailpoint(failpoint);
@@ -118,6 +120,16 @@ test('fails closed when an inverse operation cannot be applied', () => {
   assert.ok(
     compareRgba(incompleteRaster, baseline.raster, { channelTolerance: 0 }).differingPixels > 0,
     'mutation probe must leave a detectable page change when its inverse is skipped',
+  );
+  assert.deepEqual(
+    engine.saveForSession(),
+    { saved: false, size: 0 },
+    'session-aware save must block export after incomplete rollback',
+  );
+  assert.deepEqual(
+    engine.saveDirect(),
+    { saved: false, size: 0 },
+    'legacy document save must also block export after incomplete rollback',
   );
 
   const blocked = engine.commitParagraph(

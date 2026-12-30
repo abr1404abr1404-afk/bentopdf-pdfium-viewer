@@ -47,6 +47,8 @@ export class TestEngine {
     const M = this.M;
     if (this.page) M._FPDF_ClosePage(this.page);
     if (this.session) M._ec_session_destroy(this.session);
+    if (this.doc && M._ec_document_forget_rollback_failure)
+      M._ec_document_forget_rollback_failure(this.doc);
     if (this.doc) M._FPDF_CloseDocument(this.doc);
     if (this.docBuf) M._free(this.docBuf);
     this.page = 0;
@@ -183,6 +185,28 @@ export class TestEngine {
     const ptr = name ? this.allocString(name) : 0;
     this.M._ec_test_set_failpoint(ptr);
     if (ptr) this.M._free(ptr);
+  }
+
+  saveForSession(flags = 2) {
+    const M = this.M;
+    const sizePtr = M._malloc(4);
+    M.HEAPU32[sizePtr >> 2] = 0;
+    const buffer = M._ec_save_document_for_session(this.session, flags, sizePtr);
+    const size = M.HEAPU32[sizePtr >> 2];
+    M._free(sizePtr);
+    if (buffer) M._EPDF_FreeBuffer(buffer);
+    return { saved: Boolean(buffer), size };
+  }
+
+  saveDirect(flags = 2) {
+    const M = this.M;
+    const sizePtr = M._malloc(4);
+    M.HEAPU32[sizePtr >> 2] = 0;
+    const buffer = M._ec_save_document(this.doc, flags, sizePtr);
+    const size = M.HEAPU32[sizePtr >> 2];
+    M._free(sizePtr);
+    if (buffer) M._EPDF_FreeBuffer(buffer);
+    return { saved: Boolean(buffer), size };
   }
 
   undo() {

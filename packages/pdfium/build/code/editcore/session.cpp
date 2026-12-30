@@ -14,7 +14,15 @@ using namespace ec;
 
 namespace {
 
+std::set<FPDF_DOCUMENT> gRollbackTaintedDocuments;
+
 Session* asSession(EC_SESSION s) { return static_cast<Session*>(s); }
+
+void taintDocumentAfterRollbackFailure(Session& s, FPDF_PAGE page) {
+    s.rollbackFailedPages.insert(page);
+    if (s.doc) gRollbackTaintedDocuments.insert(s.doc);
+    s.surgicalEnabled = false;
+}
 
 bool editcoreFailpoint(const char* name) {
     return consumeTestFailpoint(name);
@@ -1342,8 +1350,7 @@ static char* commitParagraphImpl(Session* s, FPDF_PAGE page, int para_id,
                                 &surgicalReason, &surgicalMutationStarted)) {
         if (hasRtlText && editcoreFailpoint("after-surgical-before-model")) {
             if (!historyScratchRevert(*s, page)) {
-                s->rollbackFailedPages.insert(page);
-                s->surgicalEnabled = false;
+                taintDocumentAfterRollbackFailure(*s, page);
                 return nullptr;
             }
             it = s->pages.find(page);
@@ -1381,8 +1388,7 @@ static char* commitParagraphImpl(Session* s, FPDF_PAGE page, int para_id,
         Paragraph* now = it->second.find(para_id);
         if (!now) {
             if (hasRtlText && !historyScratchRevert(*s, page)) {
-                s->rollbackFailedPages.insert(page);
-                s->surgicalEnabled = false;
+                taintDocumentAfterRollbackFailure(*s, page);
             }
             return nullptr;
         }
@@ -1392,8 +1398,7 @@ static char* commitParagraphImpl(Session* s, FPDF_PAGE page, int para_id,
 
         if (hasRtlText && editcoreFailpoint("before-history-commit")) {
             if (!historyScratchRevert(*s, page)) {
-                s->rollbackFailedPages.insert(page);
-                s->surgicalEnabled = false;
+                taintDocumentAfterRollbackFailure(*s, page);
                 return nullptr;
             }
             it = s->pages.find(page);
@@ -1414,8 +1419,7 @@ static char* commitParagraphImpl(Session* s, FPDF_PAGE page, int para_id,
                                     ? historyScratchRevert(*s, page)
                                     : (historyAbort(*s), true);
         if (!rollbackOk) {
-            s->rollbackFailedPages.insert(page);
-            s->surgicalEnabled = false;
+            taintDocumentAfterRollbackFailure(*s, page);
             return nullptr;
         }
         it = s->pages.find(page);
@@ -2546,7 +2550,7 @@ int saveWriteBlock(FPDF_FILEWRITE* fw, const void* data, unsigned long size) {
 unsigned char* ec_save_document(FPDF_DOCUMENT doc, int flags,
                                 unsigned long* out_size) {
     if (out_size) *out_size = 0;
-    if (!doc) return nullptr;
+    if (!doc || gRollbackTaintedDocuments.count(doc)) return nullptr;
 
     auto saveWith = [&](FPDF_DWORD f, std::vector<uint8_t>& out) {
         SaveBuffer sb;
@@ -2637,6 +2641,18 @@ unsigned char* ec_save_document(FPDF_DOCUMENT doc, int flags,
     memcpy(out, bytes.data(), bytes.size());
     if (out_size) *out_size = static_cast<unsigned long>(bytes.size());
     return out;
+}
+
+unsigned char* ec_save_document_for_session(EC_SESSION session, int flags,
+                                            unsigned long* out_size) {
+    if (out_size) *out_size = 0;
+    Session* s = asSession(session);
+    if (!s || !s->doc || !s->rollbackFailedPages.empty()) return nullptr;
+    return ec_save_document(s->doc, flags, out_size);
+}
+
+void ec_document_forget_rollback_failure(FPDF_DOCUMENT doc) {
+    if (doc) gRollbackTaintedDocuments.erase(doc);
 }
 
 void ec_history_begin(EC_SESSION session, FPDF_PAGE page, const char* label) {

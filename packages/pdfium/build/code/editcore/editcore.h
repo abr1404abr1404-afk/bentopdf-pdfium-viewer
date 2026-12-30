@@ -180,6 +180,9 @@ int ec_normalize_page_paint(FPDF_PAGE page);
 
 unsigned char* ec_save_document(FPDF_DOCUMENT doc, int flags,
                                 unsigned long* out_size);
+unsigned char* ec_save_document_for_session(EC_SESSION session, int flags,
+                                            unsigned long* out_size);
+void ec_document_forget_rollback_failure(FPDF_DOCUMENT doc);
 
 #ifdef __cplusplus
 }
