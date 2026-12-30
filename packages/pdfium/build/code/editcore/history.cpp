@@ -7,6 +7,8 @@
 namespace ec {
 namespace {
 
+std::vector<std::string> gTestFailpoints;
+
 int objectIndex(FPDF_PAGE page, FPDF_PAGEOBJECT container, FPDF_PAGEOBJECT obj) {
     if (container) {
         const int n = FPDFFormObj_CountObjects(container);
@@ -150,6 +152,28 @@ bool applyOp(EditOp& op, FPDF_PAGE page, bool forward) {
     return false;
 }
 
+}
+
+void setTestFailpoint(const char* name) {
+    gTestFailpoints.clear();
+    if (!name) return;
+    std::string list(name);
+    size_t start = 0;
+    while (start < list.size()) {
+        const size_t comma = list.find(',', start);
+        const size_t end = comma == std::string::npos ? list.size() : comma;
+        if (end > start) gTestFailpoints.push_back(list.substr(start, end - start));
+        if (comma == std::string::npos) break;
+        start = comma + 1;
+    }
+}
+
+bool consumeTestFailpoint(const char* name) {
+    if (!name) return false;
+    auto it = std::find(gTestFailpoints.begin(), gTestFailpoints.end(), name);
+    if (it == gTestFailpoints.end()) return false;
+    gTestFailpoints.erase(it);
+    return true;
 }
 
 bool historyRecording(const Session& s) { return s.recording != nullptr; }
@@ -451,7 +475,12 @@ bool historyScratchRevert(Session& s, FPDF_PAGE page) {
     }
     bool reverted = true;
     for (size_t i = cmd->ops.size(); i-- > 0;) {
-        if (opState(cmd->ops[i], page,  false) == OpState::Apply)
+        if (opState(cmd->ops[i], page, false) == OpState::Apply &&
+            consumeTestFailpoint("rollback-inverse")) {
+            reverted = false;
+            continue;
+        }
+        if (opState(cmd->ops[i], page, false) == OpState::Apply)
             reverted = applyOp(cmd->ops[i], page, false) && reverted;
     }
     auto it = s.pages.find(page);

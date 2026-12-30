@@ -343,6 +343,8 @@ bool historyRedo(Session& s, FPDF_PAGE page);
 void historyClear(Session& s);
 
 bool historyScratchRevert(Session& s, FPDF_PAGE page);
+void setTestFailpoint(const char* name);
+bool consumeTestFailpoint(const char* name);
 
 void historyDropPage(Session& s, FPDF_PAGE page);
 FPDF_PAGE historyNextPage(const Session& s, int which);

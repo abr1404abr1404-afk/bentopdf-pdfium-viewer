@@ -17,8 +17,7 @@ namespace {
 Session* asSession(EC_SESSION s) { return static_cast<Session*>(s); }
 
 bool editcoreFailpoint(const char* name) {
-    const char* selected = std::getenv("EC_SURGICAL_FAILPOINT");
-    return selected && std::strcmp(selected, name) == 0;
+    return consumeTestFailpoint(name);
 }
 
 char* dupString(const std::string& s) {
@@ -1710,6 +1709,10 @@ char* ec_test_bidi(const char* utf8, int baseDir) {
     }
     j += "]";
     return dupString(j);
+}
+
+void ec_test_set_failpoint(const char* name) {
+    setTestFailpoint(name);
 }
 
 char* ec_test_pagetext(EC_SESSION session, FPDF_PAGE page) {

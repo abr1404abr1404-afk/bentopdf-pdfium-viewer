@@ -6,8 +6,7 @@ namespace ec {
 namespace {
 
 bool surgicalFailpoint(const char* name) {
-    const char* selected = std::getenv("EC_SURGICAL_FAILPOINT");
-    return selected && std::strcmp(selected, name) == 0;
+    return consumeTestFailpoint(name);
 }
 
 #define EC_SBAIL(why)                                                     \

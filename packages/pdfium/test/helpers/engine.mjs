@@ -175,6 +175,16 @@ export class TestEngine {
     return this.M._ec_history_depth(this.session, which);
   }
 
+  pageObjectCount() {
+    return this.M._FPDFPage_CountObjects(this.page);
+  }
+
+  setFailpoint(name) {
+    const ptr = name ? this.allocString(name) : 0;
+    this.M._ec_test_set_failpoint(ptr);
+    if (ptr) this.M._free(ptr);
+  }
+
   undo() {
     return this.M._ec_history_undo(this.session, this.page);
   }

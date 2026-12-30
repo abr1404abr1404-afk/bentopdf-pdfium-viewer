@@ -115,6 +115,7 @@ char* ec_test_bidi(const char* utf8, int base_dir);
 char* ec_test_arabic(const char* utf8, int mode);
 char* ec_test_pagetext(EC_SESSION session, FPDF_PAGE page);
 char* ec_test_paraadv(EC_SESSION session, FPDF_PAGE page, int para_id);
+void ec_test_set_failpoint(const char* name);
 char* ec_test_shape(const char* utf8, const unsigned char* font,
                     unsigned long font_size);
 unsigned char* ec_test_subset(const unsigned char* font, unsigned long size,
@@ -185,4 +186,3 @@ unsigned char* ec_save_document(FPDF_DOCUMENT doc, int flags,
 #endif
 
 #endif
-
