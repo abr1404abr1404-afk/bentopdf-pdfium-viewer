@@ -29,13 +29,14 @@ bool stackReferences(const Session& s, FPDF_PAGEOBJECT obj) {
     return false;
 }
 
-void insertAt(FPDF_PAGE page, FPDF_PAGEOBJECT obj, int index) {
+bool insertAt(FPDF_PAGE page, FPDF_PAGEOBJECT obj, int index) {
     const int n = FPDFPage_CountObjects(page);
     if (index >= 0 && index <= n &&
         FPDFPage_InsertObjectAtIndex(page, obj, static_cast<size_t>(index))) {
-        return;
+        return true;
     }
     FPDFPage_InsertObject(page, obj);
+    return objectIndex(page, nullptr, obj) >= 0;
 }
 
 void releaseOps(std::vector<EditOp>& ops) {
@@ -123,9 +124,9 @@ bool applyOp(EditOp& op, FPDF_PAGE page, bool forward) {
             if (!FPDFText_SetCharcodes(op.object, codes.data(), codes.size()))
                 return false;
 
-            if (pos.size() >= 2)
-                FPDFText_SetPositions(op.object, pos.data() + 1, pos.size() - 1);
-            return true;
+            return pos.size() < 2 ||
+                   FPDFText_SetPositions(op.object, pos.data() + 1,
+                                         pos.size() - 1) != 0;
         }
         case EditOp::Kind::Insert:
         case EditOp::Kind::Remove: {
@@ -135,7 +136,7 @@ bool applyOp(EditOp& op, FPDF_PAGE page, bool forward) {
 
                     return false;
                 }
-                insertAt(page, op.object, op.index);
+                if (!insertAt(page, op.object, op.index)) return false;
                 op.owned = false;
                 return true;
             }
@@ -244,23 +245,26 @@ bool historyRemoveObject(Session& s, FPDF_PAGE page, FPDF_PAGEOBJECT container,
                          FPDF_PAGEOBJECT obj) {
     if (!obj) return false;
     const int index = objectIndex(page, container, obj);
-    const bool removed = container
-        ? FPDFFormObj_RemoveObject(container, obj) != 0
-        : FPDFPage_RemoveObject(page, obj) != 0;
-    if (!removed) return false;
-    if (s.recording && !container) {
+    if (s.recording && container) return false;
+    if (s.recording) {
         EditOp op;
         op.kind = EditOp::Kind::Remove;
         op.object = obj;
         op.container = nullptr;
         op.index = index;
-        op.owned = true;
+        op.owned = false;
         s.recording->ops.push_back(op);
-        return true;
     }
-    if (s.recording && container) {
-
-        historyAbort(s);
+    const bool removed = container
+        ? FPDFFormObj_RemoveObject(container, obj) != 0
+        : FPDFPage_RemoveObject(page, obj) != 0;
+    if (!removed) {
+        if (s.recording) s.recording->ops.pop_back();
+        return false;
+    }
+    if (s.recording) {
+        s.recording->ops.back().owned = true;
+        return true;
     }
 
     if (stackReferences(s, obj)) dropCommandsUsing(s, obj);
@@ -268,15 +272,22 @@ bool historyRemoveObject(Session& s, FPDF_PAGE page, FPDF_PAGEOBJECT container,
     return true;
 }
 
-void historyInsertObject(Session& s, FPDF_PAGE page, FPDF_PAGEOBJECT obj, int index) {
-    if (!obj) return;
-    insertAt(page, obj, index);
-    if (!s.recording) return;
-    EditOp op;
-    op.kind = EditOp::Kind::Insert;
-    op.object = obj;
-    op.index = index >= 0 ? index : objectIndex(page, nullptr, obj);
-    s.recording->ops.push_back(op);
+bool historyInsertObject(Session& s, FPDF_PAGE page, FPDF_PAGEOBJECT obj, int index) {
+    if (!obj) return false;
+    if (s.recording) {
+        EditOp op;
+        op.kind = EditOp::Kind::Insert;
+        op.object = obj;
+        op.index = index;
+        s.recording->ops.push_back(op);
+    }
+    if (!insertAt(page, obj, index)) {
+        if (s.recording) s.recording->ops.pop_back();
+        return false;
+    }
+    if (s.recording && index < 0)
+        s.recording->ops.back().index = objectIndex(page, nullptr, obj);
+    return true;
 }
 
 void historyNoteMatrix(Session& s, FPDF_PAGEOBJECT obj) {
@@ -286,6 +297,7 @@ void historyNoteMatrix(Session& s, FPDF_PAGEOBJECT obj) {
     op.object = obj;
     if (!FPDFPageObj_GetMatrix(obj, &op.before)) return;
     op.after = op.before;
+    op.sealOnEnd = true;
     s.recording->ops.push_back(op);
 }
 
@@ -297,6 +309,7 @@ void historyNoteZOrder(Session& s, FPDF_PAGE page, FPDF_PAGEOBJECT obj) {
     op.index = objectIndex(page, nullptr, obj);
     op.dx = static_cast<float>(op.index);
     if (op.index < 0) return;
+    op.sealOnEnd = true;
     s.recording->ops.push_back(op);
 }
 
@@ -314,6 +327,7 @@ void historySealNotes(Session& s, FPDF_PAGE page) {
 
     auto& ops = s.recording->ops;
     for (EditOp& op : ops) {
+        if (!op.sealOnEnd) continue;
         if (op.kind != EditOp::Kind::Matrix && op.kind != EditOp::Kind::ZOrder)
             continue;
         if (objectIndex(page, op.container, op.object) < 0) {
@@ -435,9 +449,10 @@ bool historyScratchRevert(Session& s, FPDF_PAGE page) {
         releaseOps(cmd->ops);
         return false;
     }
+    bool reverted = true;
     for (size_t i = cmd->ops.size(); i-- > 0;) {
         if (opState(cmd->ops[i], page,  false) == OpState::Apply)
-            applyOp(cmd->ops[i], page,  false);
+            reverted = applyOp(cmd->ops[i], page, false) && reverted;
     }
     auto it = s.pages.find(page);
     if (it != s.pages.end()) {
@@ -446,8 +461,7 @@ bool historyScratchRevert(Session& s, FPDF_PAGE page) {
     }
 
     releaseOps(cmd->ops);
-    return true;
+    return reverted;
 }
 
 }
-

@@ -85,6 +85,8 @@ describe('RTL visual regression', () => {
 
       const originalParagraph = engine.buildModel()[0];
       const originalText = paragraphText(originalParagraph);
+      const undoDepthBefore = engine.historyDepth(0);
+      const redoDepthBefore = engine.historyDepth(1);
       const insertionAt = Math.max(1, Math.min(originalText.length - 1, Math.floor(originalText.length / 2)));
       const rejected = engine.commitParagraph(
         originalParagraph.id,
@@ -97,6 +99,8 @@ describe('RTL visual regression', () => {
       assert.equal(rejected?.commitApplied, false, `${fixture.id}: RTL attempt should remain blocked`);
       assert.equal(rejected?.surgicalReason, 'rtl insert mid-word');
       assert.equal(paragraphText(engine.buildModel()[0]), originalText);
+      assert.equal(engine.historyDepth(0), undoDepthBefore, `${fixture.id}: rejected edit changed undo history`);
+      assert.equal(engine.historyDepth(1), redoDepthBefore, `${fixture.id}: rejected edit changed redo history`);
 
       const afterRejectedEdit = crop(renderPdfPage(engine, 612, 792), 70, 35, 300, 130);
       const unchanged = compareRgba(afterRejectedEdit, actual, { channelTolerance: 0 });

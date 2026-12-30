@@ -5,6 +5,11 @@ namespace ec {
 
 namespace {
 
+bool surgicalFailpoint(const char* name) {
+    const char* selected = std::getenv("EC_SURGICAL_FAILPOINT");
+    return selected && std::strcmp(selected, name) == 0;
+}
+
 #define EC_SBAIL(why)                                                     \
     do {                                                                  \
         if (failureReason) *failureReason = (why);                        \
@@ -98,19 +103,28 @@ bool sameStyle(const RunStyle& a, const RunStyle& b) {
 
 bool nearlyEq(float a, float b) { return std::abs(a - b) < 0.01f; }
 
-void translatePage(Session& s, SText& t, float dxPage, float dyPage) {
-    if (dxPage == 0 && dyPage == 0) return;
+bool translatePage(Session& s, SText& t, float dxPage, float dyPage) {
+    if (dxPage == 0 && dyPage == 0) return true;
     EditOp op;
     op.kind = EditOp::Kind::Matrix;
     op.object = t.obj;
     op.before = t.m;
-    t.m.e += dxPage;
-    t.m.f += dyPage;
-    op.after = t.m;
-    FPDFPageObj_SetMatrix(t.obj, &t.m);
+    FS_MATRIX next = t.m;
+    next.e += dxPage;
+    next.f += dyPage;
+    op.after = next;
     if (s.recording) s.recording->ops.push_back(op);
+    if (!FPDFPageObj_SetMatrix(t.obj, &next)) {
+        FS_MATRIX actual;
+        if (s.recording && FPDFPageObj_GetMatrix(t.obj, &actual) &&
+            std::memcmp(&actual, &op.before, sizeof(FS_MATRIX)) == 0)
+            s.recording->ops.pop_back();
+        return false;
+    }
+    t.m = next;
     t.x0 += dxPage;
     t.x1 += dxPage;
+    return !surgicalFailpoint("after-matrix");
 }
 
 bool applyCodes(Session& s, SText& t, const std::vector<OrigGlyph>& next) {
@@ -122,10 +136,19 @@ bool applyCodes(Session& s, SText& t, const std::vector<OrigGlyph>& next) {
         mop.kind = EditOp::Kind::Matrix;
         mop.object = t.obj;
         mop.before = t.m;
-        t.m.e += base * t.m.a;
-        mop.after = t.m;
-        FPDFPageObj_SetMatrix(t.obj, &t.m);
+        FS_MATRIX nextMatrix = t.m;
+        nextMatrix.e += base * nextMatrix.a;
+        mop.after = nextMatrix;
         if (s.recording) s.recording->ops.push_back(mop);
+        if (!FPDFPageObj_SetMatrix(t.obj, &nextMatrix)) {
+            FS_MATRIX actual;
+            if (s.recording && FPDFPageObj_GetMatrix(t.obj, &actual) &&
+                std::memcmp(&actual, &mop.before, sizeof(FS_MATRIX)) == 0)
+                s.recording->ops.pop_back();
+            return false;
+        }
+        t.m = nextMatrix;
+        if (surgicalFailpoint("after-matrix")) return false;
     }
     EditOp op;
     op.kind = EditOp::Kind::Charcodes;
@@ -144,16 +167,17 @@ bool applyCodes(Session& s, SText& t, const std::vector<OrigGlyph>& next) {
         codes.push_back(g.code);
         pos.push_back(g.x);
     }
+    op.codesAfter = codes;
+    op.posAfter = pos;
+    if (s.recording) s.recording->ops.push_back(op);
     if (!FPDFText_SetCharcodes(t.obj, codes.data(), codes.size())) return false;
+    if (surgicalFailpoint("after-charcodes")) return false;
 
     if (pos.size() >= 2 &&
         !FPDFText_SetPositions(t.obj, pos.data() + 1, pos.size() - 1))
         return false;
-    op.codesAfter = codes;
-    op.posAfter = pos;
-    if (s.recording) s.recording->ops.push_back(op);
     t.g = adj;
-    return true;
+    return !surgicalFailpoint("after-positions");
 }
 
 int splitText(Session& s, FPDF_PAGE page, std::vector<SText>& pool, int ti, size_t chr) {
@@ -202,7 +226,11 @@ int splitText(Session& s, FPDF_PAGE page, std::vector<SText>& pool, int ti, size
     const int n = FPDFPage_CountObjects(page);
     for (int i = 0; i < n; i++)
         if (FPDFPage_GetObject(page, i) == t0.obj) { at = i + 1; break; }
-    historyInsertObject(s, page, tail.obj, at);
+    if (!historyInsertObject(s, page, tail.obj, at)) {
+        FPDFPageObj_Destroy(tail.obj);
+        return -1;
+    }
+    if (surgicalFailpoint("after-object-insert")) return -1;
     tail.x1 = t0.x1;
     tail.x0 = tail.m.e;
 
@@ -1006,10 +1034,13 @@ bool commitParagraphSurgical(Session& s, FPDF_PAGE page, Paragraph& p,
         if (next.empty()) {
 
             if (mutationStarted) *mutationStarted = true;
-            historyRemoveObject(s, page, nullptr, tt.obj);
+            if (!historyRemoveObject(s, page, nullptr, tt.obj))
+                EC_SBAIL("text object removal failed");
             tt.obj = nullptr;
             tt.text.clear();
             tt.g.clear();
+            if (surgicalFailpoint("after-object-remove"))
+                EC_SBAIL("injected failure after object removal");
         } else {
             if (mutationStarted) *mutationStarted = true;
             if (!applyCodes(s, tt, next)) EC_SBAIL("SetCharcodes failed");
@@ -1033,15 +1064,18 @@ bool commitParagraphSurgical(Session& s, FPDF_PAGE page, Paragraph& p,
             const bool last = k + 1 == cuts.size();
             if (!last || cuts[k].hi >= t.g.size()) {
 
-                historyRemoveObject(s, page, nullptr, t.obj);
+                if (!historyRemoveObject(s, page, nullptr, t.obj))
+                    EC_SBAIL("tail object removal failed");
                 t.obj = nullptr;
+                if (surgicalFailpoint("after-object-remove"))
+                    EC_SBAIL("injected failure after object removal");
             } else {
 
                 std::vector<OrigGlyph> keep(t.g.begin() + static_cast<long>(cuts[k].hi),
                                             t.g.end());
                 if (!applyCodes(s, t, keep)) EC_SBAIL("tail trim failed");
                 t.text = t.text.substr(cuts[k].hi);
-                translatePage(s, t, dPage, 0);
+                if (!translatePage(s, t, dPage, 0)) EC_SBAIL("tail translation failed");
             }
         }
     }
@@ -1054,7 +1088,9 @@ bool commitParagraphSurgical(Session& s, FPDF_PAGE page, Paragraph& p,
             const int idx = spliceRev ? seq[seq.size() - 1 - k] : seq[k];
             if (idx == ti) { after = true; continue; }
             if (!after || spanObjs.count(idx)) continue;
-            translatePage(s, pool[static_cast<size_t>(idx)], spliceRev ? -dPage : dPage, 0);
+            if (!translatePage(s, pool[static_cast<size_t>(idx)],
+                               spliceRev ? -dPage : dPage, 0))
+                EC_SBAIL("following text translation failed");
         }
 
         ln.texts.erase(std::remove_if(ln.texts.begin(), ln.texts.end(), [&](int idx) {
@@ -1131,7 +1167,8 @@ bool commitParagraphSurgical(Session& s, FPDF_PAGE page, Paragraph& p,
                     movedW = mx - mn;
                 }
                 for (int mi2 : moved) {
-                    translatePage(s, pool[static_cast<size_t>(mi2)], dx, dy);
+                    if (!translatePage(s, pool[static_cast<size_t>(mi2)], dx, dy))
+                        EC_SBAIL("line migration failed");
                     pool[static_cast<size_t>(mi2)].line = static_cast<int>(li) + 1;
                 }
 
@@ -1141,7 +1178,8 @@ bool commitParagraphSurgical(Session& s, FPDF_PAGE page, Paragraph& p,
                     if (gap <= 0) gap = 0.3f * lead.size;
                     gap *= lead.m.a;
                     for (int idx : dst.texts)
-                        translatePage(s, pool[static_cast<size_t>(idx)], movedW + gap, 0);
+                        if (!translatePage(s, pool[static_cast<size_t>(idx)], movedW + gap, 0))
+                            EC_SBAIL("destination line translation failed");
                 }
                 dst.texts.insert(dst.texts.begin(), moved.begin(), moved.end());
             }
@@ -1161,7 +1199,9 @@ bool commitParagraphSurgical(Session& s, FPDF_PAGE page, Paragraph& p,
                                : boxR - w;
         const float dx = want - lineLeft(L);
         if (std::abs(dx) > 0.01f)
-            for (int idx : L.texts) translatePage(s, pool[static_cast<size_t>(idx)], dx, 0);
+            for (int idx : L.texts)
+                if (!translatePage(s, pool[static_cast<size_t>(idx)], dx, 0))
+                    EC_SBAIL("alignment translation failed");
     }
 
     if (widenedTo > 0) p.width = widenedTo;

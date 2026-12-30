@@ -16,6 +16,11 @@ namespace {
 
 Session* asSession(EC_SESSION s) { return static_cast<Session*>(s); }
 
+bool editcoreFailpoint(const char* name) {
+    const char* selected = std::getenv("EC_SURGICAL_FAILPOINT");
+    return selected && std::strcmp(selected, name) == 0;
+}
+
 char* dupString(const std::string& s) {
     char* out = static_cast<char*>(malloc(s.size() + 1));
     if (!out) return nullptr;
@@ -1245,15 +1250,51 @@ static char* commitParagraphImpl(Session* s, FPDF_PAGE page, int para_id,
     Paragraph updated = *p;
     updated.runs = runsFromInput(runs, run_count, &src->runs);
 
-    bool preSurgicalPageMutation = p->sharesObjects;
-    {
-        std::set<FPDF_PAGEOBJECT> kept;
-        for (const auto& nr : updated.runs)
-            if (nr.atomicObject) kept.insert(nr.atomicObject);
-        for (const auto& orun : src->runs) {
-            if (!orun.atomicObject || kept.count(orun.atomicObject)) continue;
+    auto runsContainRtl = [](const std::vector<ParaRun>& rs) {
+        for (const ParaRun& r : rs)
+            for (char16_t c : r.text)
+                if (scriptClassOf(static_cast<uint32_t>(c)) == 1 ||
+                    scriptClassOf(static_cast<uint32_t>(c)) == 2)
+                    return true;
+        return false;
+    };
+    const bool hasRtlText = runsContainRtl(src->runs) ||
+                            runsContainRtl(updated.runs);
+    auto rejectedRtlResult = [&](const char* reason) -> char* {
+        std::string j = paragraphToJson(*p);
+        if (!j.empty() && j.front() == '{') {
+            std::string annotated =
+                "{\"surgical\":false,\"commitApplied\":false,\"surgicalReason\":\"";
+            jsonEscapeInto(annotated, reason ? reason : "rollback unavailable");
+            annotated += "\",";
+            annotated += j.substr(1);
+            j = std::move(annotated);
+        }
+        return j.empty() ? nullptr : dupString(j);
+    };
 
-            preSurgicalPageMutation = true;
+    std::set<FPDF_PAGEOBJECT> keptAtomic;
+    for (const ParaRun& nr : updated.runs)
+        if (nr.atomicObject) keptAtomic.insert(nr.atomicObject);
+    bool removesAtomic = false;
+    for (const ParaRun& orun : src->runs)
+        if (orun.atomicObject && !keptAtomic.count(orun.atomicObject)) {
+            removesAtomic = true;
+            break;
+        }
+    const bool preSurgicalPageMutation = p->sharesObjects || removesAtomic;
+    if (hasRtlText) {
+        if (s->rollbackFailedPages.count(page))
+            return rejectedRtlResult("page blocked after incomplete rollback");
+        if (s->recording)
+            return rejectedRtlResult("RTL edit blocked inside an existing history transaction");
+        if (preSurgicalPageMutation)
+            return rejectedRtlResult("RTL edit blocked before shared/atomic object mutation");
+    }
+
+    {
+        for (const auto& orun : src->runs) {
+            if (!orun.atomicObject || keptAtomic.count(orun.atomicObject)) continue;
             historyRemoveObject(*s, page, orun.atomicContainer,
                                 orun.atomicObject);
             updated.objects.erase(
@@ -1295,20 +1336,22 @@ static char* commitParagraphImpl(Session* s, FPDF_PAGE page, int para_id,
     inheritOriginalFonts(*src, updated);
     applyFormat(updated, fmt);
 
-    auto runsContainRtl = [](const std::vector<ParaRun>& rs) {
-        for (const ParaRun& r : rs)
-            for (char16_t c : r.text)
-                if (scriptClassOf(static_cast<uint32_t>(c)) == 1 ||
-                    scriptClassOf(static_cast<uint32_t>(c)) == 2)
-                    return true;
-        return false;
-    };
-    const bool hasRtlText = runsContainRtl(src->runs) ||
-                            runsContainRtl(updated.runs);
     std::string surgicalReason;
     bool surgicalMutationStarted = false;
+    if (hasRtlText) historyBegin(*s, page, "RTL edit transaction");
     if (commitParagraphSurgical(*s, page, *p, updated.runs, updated,
                                 &surgicalReason, &surgicalMutationStarted)) {
+        if (hasRtlText && editcoreFailpoint("after-surgical-before-model")) {
+            if (!historyScratchRevert(*s, page)) {
+                s->rollbackFailedPages.insert(page);
+                s->surgicalEnabled = false;
+                return nullptr;
+            }
+            it = s->pages.find(page);
+            p = it == s->pages.end() ? nullptr : it->second.find(para_id);
+            if (!p) return nullptr;
+            return rejectedRtlResult("injected failure after surgical mutation");
+        }
 
         std::map<int, std::set<FPDF_PAGEOBJECT>> oldOwners;
         for (const Paragraph& q : it->second.paras) {
@@ -1337,30 +1380,50 @@ static char* commitParagraphImpl(Session* s, FPDF_PAGE page, int para_id,
         }
         it->second = std::move(fresh);
         Paragraph* now = it->second.find(para_id);
-        if (!now) return nullptr;
+        if (!now) {
+            if (hasRtlText && !historyScratchRevert(*s, page)) {
+                s->rollbackFailedPages.insert(page);
+                s->surgicalEnabled = false;
+            }
+            return nullptr;
+        }
 
         for (ParaRun& r : now->runs)
             if (r.originalFont && !r.boundFont) r.boundFont = r.originalFont;
 
+        if (hasRtlText && editcoreFailpoint("before-history-commit")) {
+            if (!historyScratchRevert(*s, page)) {
+                s->rollbackFailedPages.insert(page);
+                s->surgicalEnabled = false;
+                return nullptr;
+            }
+            it = s->pages.find(page);
+            p = it == s->pages.end() ? nullptr : it->second.find(para_id);
+            if (!p) return nullptr;
+            return rejectedRtlResult("injected failure before history commit");
+        }
+
+        if (hasRtlText) historyEnd(*s, page);
         std::string j = paragraphToJson(*now);
         if (!j.empty() && j.front() == '{')
             j = "{\"surgical\":true,\"commitApplied\":true," + j.substr(1);
         return dupString(j);
     }
 
-    if (hasRtlText && !preSurgicalPageMutation && !surgicalMutationStarted) {
-        std::string j = paragraphToJson(*p);
-        if (!j.empty() && j.front() == '{') {
-            std::string annotated =
-                "{\"surgical\":false,\"commitApplied\":false,\"surgicalReason\":\"";
-            jsonEscapeInto(annotated, surgicalReason.empty()
-                                         ? std::string("unknown")
-                                         : surgicalReason);
-            annotated += "\",";
-            annotated += j.substr(1);
-            j = std::move(annotated);
+    if (hasRtlText) {
+        const bool rollbackOk = surgicalMutationStarted
+                                    ? historyScratchRevert(*s, page)
+                                    : (historyAbort(*s), true);
+        if (!rollbackOk) {
+            s->rollbackFailedPages.insert(page);
+            s->surgicalEnabled = false;
+            return nullptr;
         }
-        return dupString(j);
+        it = s->pages.find(page);
+        p = it == s->pages.end() ? nullptr : it->second.find(para_id);
+        if (!p) return nullptr;
+        return rejectedRtlResult(surgicalReason.empty() ? "surgical commit rejected"
+                                                        : surgicalReason.c_str());
     }
 
     pinSourceBreaks(*src, updated);

@@ -243,6 +243,7 @@ struct EditOp {
     FS_MATRIX before{1, 0, 0, 1, 0, 0};
     FS_MATRIX after{1, 0, 0, 1, 0, 0};
     bool owned = false;
+    bool sealOnEnd = false;
 
     std::vector<uint32_t> codesBefore, codesAfter;
     std::vector<float> posBefore, posAfter;
@@ -294,6 +295,8 @@ struct Session {
 
     std::set<FPDF_PAGE> saveTextOnly;
 
+    std::set<FPDF_PAGE> rollbackFailedPages;
+
     std::set<FPDF_PAGE> fontsFragile;
 
     bool surgicalEnabled = true;
@@ -326,7 +329,7 @@ bool historyRecording(const Session& s);
 
 bool historyRemoveObject(Session& s, FPDF_PAGE page, FPDF_PAGEOBJECT container,
                          FPDF_PAGEOBJECT obj);
-void historyInsertObject(Session& s, FPDF_PAGE page, FPDF_PAGEOBJECT obj, int index);
+bool historyInsertObject(Session& s, FPDF_PAGE page, FPDF_PAGEOBJECT obj, int index);
 void historyRecordMove(Session& s, FPDF_PAGEOBJECT obj, float dx, float dy);
 
 void historyNoteMatrix(Session& s, FPDF_PAGEOBJECT obj);

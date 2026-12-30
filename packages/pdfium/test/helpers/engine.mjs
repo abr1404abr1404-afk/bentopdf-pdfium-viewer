@@ -170,6 +170,18 @@ export class TestEngine {
   deleteParagraph(id) {
     return this.M._ec_delete_paragraph(this.session, this.page, id);
   }
+
+  historyDepth(which) {
+    return this.M._ec_history_depth(this.session, which);
+  }
+
+  undo() {
+    return this.M._ec_history_undo(this.session, this.page);
+  }
+
+  redo() {
+    return this.M._ec_history_redo(this.session, this.page);
+  }
 }
 
 export function paragraphText(p) {
