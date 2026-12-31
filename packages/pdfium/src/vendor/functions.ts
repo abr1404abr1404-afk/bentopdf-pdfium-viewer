@@ -56,7 +56,6 @@ export const functions = {
   ec_test_bidi: [["number","number"] as const, 'number'] as const,
   ec_test_pagetext: [["number","number"] as const, 'number'] as const,
   ec_test_paraadv: [["number","number","number"] as const, 'number'] as const,
-  ec_test_set_failpoint: [["number"] as const, null] as const,
   ec_test_shape: [["number","number","number"] as const, 'number'] as const,
   ec_test_subset: [["number","number","number","number"] as const, 'number'] as const,
   ec_version: [[] as const, 'number'] as const,
